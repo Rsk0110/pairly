@@ -166,27 +166,102 @@ export const foregroundMask = (lab, { minDelta = 12 } = {}) => {
   const { width: w, height: h } = lab;
   const bg = backgroundColour(lab);
   const plane = backgroundPlane(lab);
-  const d = new Float32Array(w * h);
+  const n = w * h;
+  // per-pixel background estimate; starts as the lighting plane, then refined from a coarse grid
+  const BL = new Float32Array(n);
+  const BA = new Float32Array(n);
+  const BB = new Float32Array(n);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      const i = y * w + x;
       const [l, a, b] = plane(x, y);
-      // lightness differences matter less than colour differences (shadows, folds)
-      d[i] = Math.hypot((lab.L[i] - l) * 0.8, (lab.A[i] - a) * 1.3, (lab.B[i] - b) * 1.3);
+      const i = y * w + x;
+      BL[i] = l;
+      BA[i] = a;
+      BB[i] = b;
     }
-  // threshold from how much the floor itself varies along the border, not from the socks
-  const border = [];
-  const band = 8;
-  for (let y = 0; y < h; y += 2)
-    for (let x = 0; x < w; x += 2) if (x < band || x >= w - band || y < band || y >= h - band) border.push(d[y * w + x]);
-  border.sort((p, q) => p - q);
-  const p95 = border[Math.floor(border.length * 0.95)] ?? 0;
-  const thr = Math.max(minDelta, p95 * 1.8);
-  let m = new Uint8Array(w * h);
-  for (let i = 0; i < d.length; i++) m[i] = d[i] > thr ? 1 : 0;
-  m = dilate(erode(m, w, h), w, h); // open: drop specks
-  m = erode(dilate(m, w, h), w, h); // close: fill small holes (e.g. stripes matching the floor)
-  return { mask: m, background: bg, threshold: thr };
+  const delta = (i) => Math.hypot((lab.L[i] - BL[i]) * 0.8, (lab.A[i] - BA[i]) * 1.3, (lab.B[i] - BB[i]) * 1.3);
+  const threshold = (d) => {
+    // threshold from how much the floor itself varies along the border, not from the socks
+    const border = [];
+    const band = 8;
+    for (let y = 0; y < h; y += 2)
+      for (let x = 0; x < w; x += 2) if (x < band || x >= w - band || y < band || y >= h - band) border.push(d[y * w + x]);
+    border.sort((p, q) => p - q);
+    return Math.max(minDelta, (border[Math.floor(border.length * 0.95)] ?? 0) * 1.8);
+  };
+  const clean = (m) => erode(dilate(dilate(erode(m, w, h), w, h), w, h), w, h); // open, then close
+  const d = new Float32Array(n);
+  let thr = 0;
+  let m = new Uint8Array(n);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < n; i++) d[i] = delta(i);
+    thr = threshold(d);
+    m = new Uint8Array(n);
+    for (let i = 0; i < n; i++) m[i] = d[i] > thr ? 1 : 0;
+    m = clean(m);
+    if (pass === 1) break;
+    // refine: median floor colour per grid cell from pixels that are clearly floor, interpolated
+    // across the image. Follows shadows and uneven light that a single plane can't.
+    const G = 12;
+    const gw = Math.ceil(w / G);
+    const gh = Math.ceil(h / G);
+    let cell = Array.from({ length: gw * gh }, () => null);
+    const grown = dilate(dilate(dilate(m, w, h), w, h), w, h);
+    for (let gy = 0; gy < gh; gy++)
+      for (let gx = 0; gx < gw; gx++) {
+        const ls = [];
+        const as = [];
+        const bs = [];
+        for (let y = gy * G; y < Math.min(h, (gy + 1) * G); y += 2)
+          for (let x = gx * G; x < Math.min(w, (gx + 1) * G); x += 2) {
+            const i = y * w + x;
+            if (grown[i]) continue;
+            ls.push(lab.L[i]);
+            as.push(lab.A[i]);
+            bs.push(lab.B[i]);
+          }
+        if (ls.length >= 6) cell[gy * gw + gx] = [median(ls), median(as), median(bs)];
+      }
+    // fill cells hidden under socks from their neighbours
+    for (let iter = 0; iter < gw + gh && cell.some((c) => !c); iter++) {
+      const next = cell.slice();
+      for (let gy = 0; gy < gh; gy++)
+        for (let gx = 0; gx < gw; gx++) {
+          if (cell[gy * gw + gx]) continue;
+          const nb = [];
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const xx = gx + dx;
+            const yy = gy + dy;
+            if (xx >= 0 && yy >= 0 && xx < gw && yy < gh && cell[yy * gw + xx]) nb.push(cell[yy * gw + xx]);
+          }
+          if (nb.length) next[gy * gw + gx] = [0, 1, 2].map((k) => nb.reduce((s2, c) => s2 + c[k], 0) / nb.length);
+        }
+      cell = next;
+    }
+    if (cell.some((c) => !c)) break; // nothing to refine with
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        // bilinear between cell centres
+        const fx = Math.min(gw - 1, Math.max(0, (x - G / 2) / G));
+        const fy = Math.min(gh - 1, Math.max(0, (y - G / 2) / G));
+        const x0 = Math.floor(fx);
+        const y0 = Math.floor(fy);
+        const x1 = Math.min(gw - 1, x0 + 1);
+        const y1 = Math.min(gh - 1, y0 + 1);
+        const tx = fx - x0;
+        const ty = fy - y0;
+        const c00 = cell[y0 * gw + x0];
+        const c10 = cell[y0 * gw + x1];
+        const c01 = cell[y1 * gw + x0];
+        const c11 = cell[y1 * gw + x1];
+        const i = y * w + x;
+        const lerp = (k) => (c00[k] * (1 - tx) + c10[k] * tx) * (1 - ty) + (c01[k] * (1 - tx) + c11[k] * tx) * ty;
+        BL[i] = lerp(0);
+        BA[i] = lerp(1);
+        BB[i] = lerp(2);
+      }
+  }
+  return { mask: m, background: bg, threshold: thr, bgL: BL };
 };
 
 /** 4-connected components; returns blobs with pixel indices, bbox and area. */
@@ -237,7 +312,7 @@ const LIGHT_BINS = 4;
  * (how much colour changes between neighbouring pixels — stripes and dots
  * score high), and its size and elongation.
  */
-export const describe = (blob, lab) => {
+export const describe = (blob, lab, bgL = null, refL = null) => {
   const { width: w } = lab;
   const hist = new Float64Array(HUE_BINS * LIGHT_BINS + LIGHT_BINS);
   let edge = 0;
@@ -246,7 +321,8 @@ export const describe = (blob, lab) => {
   let sy = 0;
   const inBlob = new Set(blob.px);
   for (const p of blob.px) {
-    const L = lab.L[p];
+    // shadow correction: brighten a sock by as much as the floor around it is darker than average
+    const L = bgL && refL ? Math.min(100, lab.L[p] * (refL / Math.max(5, bgL[p]))) : lab.L[p];
     const a = lab.A[p];
     const b = lab.B[p];
     const chroma = Math.hypot(a, b);
@@ -377,18 +453,268 @@ export const pairSocks = (descs, { maxDistance = 0.55 } = {}) => {
 };
 
 /** Full pipeline on an image: find socks, describe them, pair them. */
+/**
+ * Split a blob that is really several touching socks: erode it until it falls
+ * apart into big pieces, then grow those pieces back over the original blob.
+ */
+export const splitBlob = (blob, w, h, typicalArea) => {
+  const { x0, y0, x1, y1 } = blob.bbox;
+  const bw = x1 - x0 + 3;
+  const bh = y1 - y0 + 3;
+  const local = (p) => (((p / w) | 0) - y0 + 1) * bw + ((p % w) - x0 + 1);
+  let m = new Uint8Array(bw * bh);
+  for (const p of blob.px) m[local(p)] = 1;
+  const orig = m;
+  for (let step = 0; step < 14; step++) {
+    m = erode(m, bw, bh);
+    const parts = components(m, bw, bh, Math.max(20, typicalArea * 0.08));
+    if (parts.length >= 2) {
+      const lab = new Int32Array(bw * bh).fill(-1);
+      let q = [];
+      parts.forEach((pt, k) =>
+        pt.px.forEach((p) => {
+          lab[p] = k;
+          q.push(p);
+        })
+      );
+      while (q.length) {
+        const nq = [];
+        for (const p of q)
+          for (const nb of [p - 1, p + 1, p - bw, p + bw])
+            if (nb >= 0 && nb < lab.length && orig[nb] && lab[nb] === -1) {
+              lab[nb] = lab[p];
+              nq.push(nb);
+            }
+        q = nq;
+      }
+      const out = parts.map(() => []);
+      for (const p of blob.px) {
+        const k = lab[local(p)];
+        if (k >= 0) out[k].push(p);
+      }
+      const pieces = out
+        .filter((px) => px.length >= typicalArea * 0.3)
+        .map((px) => {
+          let bx0 = w;
+          let by0 = h;
+          let bx1 = 0;
+          let by1 = 0;
+          for (const p of px) {
+            const x = p % w;
+            const y = (p / w) | 0;
+            if (x < bx0) bx0 = x;
+            if (x > bx1) bx1 = x;
+            if (y < by0) by0 = y;
+            if (y > by1) by1 = y;
+          }
+          return { px, area: px.length, bbox: { x0: bx0, y0: by0, x1: bx1, y1: by1 } };
+        });
+      return pieces.length >= 2 ? pieces : [blob];
+    }
+    if (!m.some(Boolean)) break;
+  }
+  return [blob];
+};
+
+/**
+ * Last resort for two socks lying side by side: cut the blob along its long
+ * axis. Only used when the blob is about two socks' worth of area.
+ */
+export const splitAlongAxis = (blob, w, h, typicalArea) => {
+  if (blob.area < typicalArea * 1.6 || blob.area > typicalArea * 2.5) return [blob];
+  let sx = 0;
+  let sy = 0;
+  for (const p of blob.px) {
+    sx += p % w;
+    sy += (p / w) | 0;
+  }
+  const n = blob.px.length;
+  const cx = sx / n;
+  const cy = sy / n;
+  let xx = 0;
+  let yy = 0;
+  let xy = 0;
+  for (const p of blob.px) {
+    const dx = (p % w) - cx;
+    const dy = ((p / w) | 0) - cy;
+    xx += dx * dx;
+    yy += dy * dy;
+    xy += dx * dy;
+  }
+  // minor-axis direction = eigenvector of the smaller eigenvalue
+  const ang = 0.5 * Math.atan2(2 * xy, xx - yy) + Math.PI / 2;
+  const nx = Math.cos(ang);
+  const ny = Math.sin(ang);
+  const sides = [[], []];
+  for (const p of blob.px) sides[((p % w) - cx) * nx + (((p / w) | 0) - cy) * ny >= 0 ? 0 : 1].push(p);
+  if (sides.some((s2) => s2.length < typicalArea * 0.55)) return [blob];
+  return sides.map((out) => {
+    let bx0 = w;
+    let by0 = h;
+    let bx1 = 0;
+    let by1 = 0;
+    for (const p of out) {
+      const x = p % w;
+      const y = (p / w) | 0;
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y;
+      if (y > by1) by1 = y;
+    }
+    return { px: out, area: out.length, bbox: { x0: bx0, y0: by0, x1: bx1, y1: by1 }, axisSplit: true };
+  });
+};
+
+/**
+ * Split a blob of two *different* socks lying side by side (no neck to erode)
+ * by colour: 2-means clustering in Lab, accepted only when each colour forms
+ * one large connected piece — so a striped sock is never cut into stripes.
+ */
+export const splitByColour = (blob, lab, w, h, typicalArea) => {
+  const px = blob.px;
+  // average colour over an 11x11 neighbourhood (within the blob), via integral images over the bbox
+  const { x0, y0, x1, y1 } = blob.bbox;
+  const bw = x1 - x0 + 2;
+  const bh = y1 - y0 + 2;
+  const I = [new Float64Array(bw * bh), new Float64Array(bw * bh), new Float64Array(bw * bh), new Float64Array(bw * bh)];
+  const inB = new Uint8Array(w * h);
+  for (const p of px) inB[p] = 1;
+  for (let y = 1; y < bh; y++)
+    for (let x = 1; x < bw; x++) {
+      const gx = x0 + x - 1;
+      const gy = y0 + y - 1;
+      const p = gy * w + gx;
+      const on = gx < w && gy < h && inB[p] ? 1 : 0;
+      const v = [on ? lab.L[p] * 0.6 : 0, on ? lab.A[p] : 0, on ? lab.B[p] : 0, on];
+      for (let k = 0; k < 4; k++) I[k][y * bw + x] = v[k] + I[k][(y - 1) * bw + x] + I[k][y * bw + x - 1] - I[k][(y - 1) * bw + x - 1];
+    }
+  const R = 5;
+  const box = (k, ax, ay, bx, by) => I[k][by * bw + bx] - I[k][(ay - 1) * bw + bx] - I[k][by * bw + ax - 1] + I[k][(ay - 1) * bw + ax - 1];
+  const feat = (p) => {
+    const x = (p % w) - x0 + 1;
+    const y = ((p / w) | 0) - y0 + 1;
+    const ax = Math.max(1, x - R);
+    const ay = Math.max(1, y - R);
+    const bx = Math.min(bw - 1, x + R);
+    const by = Math.min(bh - 1, y + R);
+    const n = box(3, ax, ay, bx, by) || 1;
+    return [box(0, ax, ay, bx, by) / n, box(1, ax, ay, bx, by) / n, box(2, ax, ay, bx, by) / n];
+  };
+  // init centres: the two pixels furthest apart in colour (from a sample)
+  const sample = px.filter((_, i) => i % 7 === 0);
+  let c0 = feat(sample[0]);
+  let far = 0;
+  let c1 = c0;
+  for (const p of sample) {
+    const f = feat(p);
+    const d = Math.hypot(f[0] - c0[0], f[1] - c0[1], f[2] - c0[2]);
+    if (d > far) {
+      far = d;
+      c1 = f;
+    }
+  }
+  far = 0;
+  for (const p of sample) {
+    const f = feat(p);
+    const d = Math.hypot(f[0] - c1[0], f[1] - c1[1], f[2] - c1[2]);
+    if (d > far) {
+      far = d;
+      c0 = f;
+    }
+  }
+  const assign = new Uint8Array(px.length);
+  for (let it = 0; it < 8; it++) {
+    const sum = [[0, 0, 0, 0], [0, 0, 0, 0]];
+    px.forEach((p, i) => {
+      const f = feat(p);
+      const d0 = (f[0] - c0[0]) ** 2 + (f[1] - c0[1]) ** 2 + (f[2] - c0[2]) ** 2;
+      const d1 = (f[0] - c1[0]) ** 2 + (f[1] - c1[1]) ** 2 + (f[2] - c1[2]) ** 2;
+      const k = d1 < d0 ? 1 : 0;
+      assign[i] = k;
+      sum[k][0] += f[0];
+      sum[k][1] += f[1];
+      sum[k][2] += f[2];
+      sum[k][3]++;
+    });
+    if (!sum[0][3] || !sum[1][3]) return [blob];
+    c0 = sum[0].slice(0, 3).map((v) => v / sum[0][3]);
+    c1 = sum[1].slice(0, 3).map((v) => v / sum[1][3]);
+  }
+  if (Math.hypot(c0[0] - c1[0], c0[1] - c1[1], c0[2] - c1[2]) < 18) return splitAlongAxis(blob, w, h, typicalArea); // same colour: likely a matching pair lying together
+  // largest connected piece of each colour must be sock-sized
+  const pieces = [0, 1].map((k) => {
+    const m = new Uint8Array(w * h);
+    px.forEach((p, i) => {
+      if (assign[i] === k) m[p] = 1;
+    });
+    const cs = components(erode(dilate(m, w, h), w, h), w, h, 1).sort((a, b) => b.area - a.area);
+    return cs[0];
+  });
+  if (!pieces[0] || !pieces[1] || pieces.some((pc) => pc.area < typicalArea * 0.55)) return splitAlongAxis(blob, w, h, typicalArea);
+  // give every pixel of the blob to the nearer of the two pieces' colour clusters, keeping pieces connected
+  const owner = new Int8Array(w * h).fill(-1);
+  pieces.forEach((pc, k) => pc.px.forEach((p) => (owner[p] = k)));
+  const inBlob = new Uint8Array(w * h);
+  for (const p of px) inBlob[p] = 1;
+  let q = [...pieces[0].px, ...pieces[1].px];
+  while (q.length) {
+    const nq = [];
+    for (const p of q)
+      for (const nb of [p - 1, p + 1, p - w, p + w])
+        if (nb >= 0 && nb < owner.length && inBlob[nb] && owner[nb] === -1) {
+          owner[nb] = owner[p];
+          nq.push(nb);
+        }
+    q = nq;
+  }
+  return [0, 1].map((k) => {
+    const out = px.filter((p) => owner[p] === k);
+    let bx0 = w;
+    let by0 = h;
+    let bx1 = 0;
+    let by1 = 0;
+    for (const p of out) {
+      const x = p % w;
+      const y = (p / w) | 0;
+      if (x < bx0) bx0 = x;
+      if (x > bx1) bx1 = x;
+      if (y < by0) by0 = y;
+      if (y > by1) by1 = y;
+    }
+    return { px: out, area: out.length, bbox: { x0: bx0, y0: by0, x1: bx1, y1: by1 } };
+  });
+};
+
 export const analysePile = (img, opts = {}) => {
   const lab = toLab(img);
-  const { mask } = foregroundMask(lab, opts);
+  const { mask, bgL } = foregroundMask(lab, opts);
   const minArea = Math.max(80, Math.round(img.width * img.height * 0.004));
-  const blobs = components(mask, img.width, img.height, minArea);
-  const descs = blobs.map((b) => describe(b, lab));
-  // blobs that are far larger than the typical sock are probably several touching socks
-  const areas = descs.map((d) => d.area).sort((a, b) => a - b);
+  let blobs = components(mask, img.width, img.height, minArea);
+  // blobs much larger than a typical sock are probably several socks touching: try to split them
+  const areas = blobs.map((b) => b.area).sort((a, b) => a - b);
   const typical = areas[areas.length >> 1] || 1;
-  const merged = descs.map((d) => d.area > typical * 2.3 && d.elongation < 2);
+  blobs = blobs.flatMap((b) => {
+    if (b.area <= typical * 1.6) return [b];
+    const byShape = splitBlob(b, img.width, img.height, typical);
+    return byShape.length > 1 ? byShape : splitByColour(b, lab, img.width, img.height, typical);
+  });
+  // reference floor lightness for shadow correction
+  let refL = 0;
+  let cnt = 0;
+  for (let i = 0; i < bgL.length; i += 7) {
+    refL += bgL[i];
+    cnt++;
+  }
+  refL /= cnt || 1;
+  const descs = blobs.map((b) => describe(b, lab, bgL, refL));
+  // how light the floor is where it is well lit (90th percentile), for the "light surface" tip
+  const lights = [];
+  for (let i = 0; i < bgL.length; i += 11) lights.push(bgL[i]);
+  lights.sort((p, q) => p - q);
+  const floorBright = lights[Math.floor(lights.length * 0.9)] ?? 0;
+  const merged = blobs.map((b) => b.area > typical * 1.6); // still oversized after splitting
   const result = pairSocks(descs, opts);
-  return { socks: blobs.map((b, i) => ({ bbox: b.bbox, px: b.px, desc: descs[i], touching: merged[i] })), ...result };
+  return { socks: blobs.map((b, i) => ({ bbox: b.bbox, px: b.px, desc: descs[i], touching: merged[i] })), floorL: floorBright, ...result };
 };
 
 /** Compare new socks against saved lonely socks; returns best matches under the threshold. */

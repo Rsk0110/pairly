@@ -23,15 +23,29 @@ All of it runs in the browser on raw pixels, with no AI service and no upload.
 
 You can fix any mistake: tap two socks to pair them, or tap a paired sock to split it.
 
-## Testing
+## Testing and what changed
 
-- `npm test` runs these checks:
-  - colour conversion and the threshold maths
-  - blob finding on 5 randomly generated sock piles: every sock found, every pair correct, the odd sock left alone
-  - similar dark colours (navy vs. charcoal) not confused
-  - the greedy path for big piles
-  - the lonely-sock drawer finding a partner in a later load
-- In the browser, a 900 × 680 photo is analysed in about 0.3 s.
+Pairly is tested on generated sock piles with a known answer (`src/sample.js` draws socks with stripes, dots and two-tone heels on a textured floor, with noise and uneven light). The first version was perfect on a plain, evenly lit floor, so we built harder scenes that real photos produce and measured each one on 5 random piles:
+
+| Scene | First version | Now |
+|---|---|---|
+| Plain wooden floor | 5/5 | 5/5 |
+| Strong shadow across the pile | 2/5 | **5/5** |
+| Two socks touching side by side | 0/5 | **5/5** |
+| White bedsheet (white socks on white) | 0/5 | still misses white socks, **0 wrong pairs**, and warns |
+
+What changed:
+
+1. **Shadows:** the single lighting plane became a coarse grid of floor colour (median of clearly-floor pixels per cell, filled under socks, bilinearly interpolated). Each sock's lightness is also corrected by the floor brightness around it, so a sock in shadow still matches its partner in the light.
+2. **Touching socks:** an oversized blob is split in up to three ways:
+   - by erosion, when there's a neck between the socks
+   - by neighbourhood-averaged colour (11 × 11 box means, so stripes and dots don't split a single sock), when the socks differ
+   - along its long axis, when two identical socks lie together (they're a pair anyway)
+3. **White on white:** some socks are invisible against the background. Rather than guess, Pairly detects a very light surface and suggests a darker one.
+
+An earlier round of testing fixed light socks being missed on a light floor (the threshold now comes from how much the floor itself varies, not from the darkest socks). It also fixed tapping a badge missing L-shaped socks, whose centre can lie outside the sock.
+
+`npm test` runs 27 checks, including all of the scenes above. In the browser a 900 × 680 photo takes about 0.5 s.
 
 ## Limits
 

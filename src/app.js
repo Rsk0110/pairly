@@ -166,6 +166,7 @@ const renderSummary = () => {
   if (!res.socks.length) bits.push('Try a plainer background and make sure the socks are spread out.');
   if (touching) bits.push(`${touching} shape${touching === 1 ? ' looks' : 's look'} like socks touching each other: spread them apart and try again.`);
   if (drawerHits.length) bits.push(`★ ${drawerHits.length} sock${drawerHits.length === 1 ? '' : 's'} match${drawerHits.length === 1 ? 'es' : ''} a lonely sock in your drawer!`);
+  if (res.floorL > 82) bits.push('Tip: on a very light surface, white or pale socks can blend in. A darker floor or towel helps.');
   if (!bits.length) bits.push(odd ? 'Odd socks have a red “?”. Save them to the drawer and Pairly will look for their partners next time.' : 'Everything is paired up.');
   p.textContent = bits.join(' ');
   box.append(p);
@@ -240,7 +241,8 @@ const fromFile = (file) => {
 $('#camera').addEventListener('change', (e) => fromFile(e.target.files?.[0]));
 $('#file').addEventListener('change', (e) => fromFile(e.target.files?.[0]));
 $('#sample').addEventListener('click', () => {
-  const pile = samplePile({ seed: 1 + Math.floor(Math.random() * 1000) });
+  // realistic variety: sometimes a shadow across the pile, sometimes two socks touching
+  const pile = samplePile({ seed: 1 + Math.floor(Math.random() * 1000), shadow: Math.random() < 0.5, touching: Math.random() < 0.5 });
   photo.width = pile.width;
   photo.height = pile.height;
   photo.getContext('2d').putImageData(new ImageData(pile.data, pile.width, pile.height), 0, 0);

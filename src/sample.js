@@ -33,18 +33,27 @@ const capsuleDist = (px, py, ax, ay, bx, by) => {
 /**
  * @returns {{data: Uint8ClampedArray, width: number, height: number, truth: {design: number, cx: number, cy: number}[]}}
  */
-export const samplePile = ({ width = 900, height = 680, seed = 7, designs = DESIGNS } = {}) => {
+export const samplePile = ({ width = 900, height = 680, seed = 7, designs = DESIGNS, background = 'wood', shadow = false, touching = false } = {}) => {
   const r = rng(seed);
   const data = new Uint8ClampedArray(width * height * 4);
   // pale wooden floor with grain, lighting gradient and noise
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      const grain = Math.sin(y * 0.09 + Math.sin(x * 0.01) * 3) * 6;
       const light = 1 - 0.12 * ((x / width) * 0.7 + (y / height) * 0.3);
-      data[i] = (214 + grain) * light;
-      data[i + 1] = (190 + grain) * light;
-      data[i + 2] = (156 + grain * 0.6) * light;
+      if (background === 'sheet') {
+        // off-white bedsheet with a fine grey pinstripe and soft creases
+        const stripe = (x + Math.round(y * 0.15)) % 14 < 2 ? -18 : 0;
+        const crease = Math.sin(x * 0.012 + y * 0.02) * 7;
+        data[i] = (240 + stripe + crease) * light;
+        data[i + 1] = (240 + stripe + crease) * light;
+        data[i + 2] = (244 + stripe + crease) * light;
+      } else {
+        const grain = Math.sin(y * 0.09 + Math.sin(x * 0.01) * 3) * 6;
+        data[i] = (214 + grain) * light;
+        data[i + 1] = (190 + grain) * light;
+        data[i + 2] = (156 + grain * 0.6) * light;
+      }
       data[i + 3] = 255;
     }
 
@@ -65,12 +74,21 @@ export const samplePile = ({ width = 900, height = 680, seed = 7, designs = DESI
   const truth = [];
   const scale = Math.min(cw, ch) / 150;
 
+  const place = socks.map((_, k) => ({
+    cx: (k % cols) * cw + cw / 2 + (r() - 0.5) * cw * 0.15,
+    cy: Math.floor(k / cols) * ch + ch / 2 + (r() - 0.5) * ch * 0.15,
+    ang: r() * Math.PI * 2,
+    flip: r() < 0.5 ? -1 : 1,
+  }));
+  if (touching && socks.length > 2) {
+    // the classic real-world mistake: two socks lying side by side, touching along their length
+    const a = place[0];
+    const gap = 2 * 15 * scale * 0.97;
+    place[1] = { cx: a.cx + Math.cos(a.ang) * gap, cy: a.cy + Math.sin(a.ang) * gap, ang: a.ang, flip: a.flip };
+  }
   socks.forEach((di, k) => {
     const d = designs[di];
-    const cx = (k % cols) * cw + cw / 2 + (r() - 0.5) * cw * 0.15;
-    const cy = Math.floor(k / cols) * ch + ch / 2 + (r() - 0.5) * ch * 0.15;
-    const ang = r() * Math.PI * 2;
-    const flip = r() < 0.5 ? -1 : 1;
+    const { cx, cy, ang, flip } = place[k];
     const legLen = 62 * scale;
     const footLen = 40 * scale;
     const rad = 15 * scale;
@@ -113,5 +131,17 @@ export const samplePile = ({ width = 900, height = 680, seed = 7, designs = DESI
     const [tx, ty] = toWorld(0, 0);
     truth.push({ design: di, cx: tx, cy: ty });
   });
+  if (shadow) {
+    // a soft shadow from the person taking the photo, across one side of the scene
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const dd = Math.hypot((x - width * 0.18) / (width * 0.45), (y - height * 0.55) / (height * 0.6));
+        const k = dd < 1 ? 0.62 + 0.38 * dd * dd : 1;
+        const i = (y * width + x) * 4;
+        data[i] *= k;
+        data[i + 1] *= k;
+        data[i + 2] *= k;
+      }
+  }
   return { data, width, height, truth };
 };

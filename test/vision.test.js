@@ -95,3 +95,28 @@ test('lonely sock drawer finds a match in a later load', () => {
   const hits = matchLonely(second.socks.map((s) => s.desc), lonely);
   assert.ok(hits.length >= 1, 'found the partner of the lonely sock');
 });
+
+// ---------- hard scenes (added after the first round of testing) ----------
+const score = (img, res) => {
+  const design = truthFor(img, res);
+  return { found: res.socks.length, pairs: res.pairs.length, wrong: res.pairs.filter((p) => design[p.a] !== design[p.b]).length };
+};
+
+for (const seed of [3, 8, 15, 27, 61]) {
+  test(`hard scene ${seed}: strong shadow across the pile`, () => {
+    const img = samplePile({ seed, shadow: true });
+    assert.deepEqual(score(img, analysePile(img)), { found: 11, pairs: 5, wrong: 0 });
+  });
+  test(`hard scene ${seed}: two socks touching side by side`, () => {
+    const img = samplePile({ seed, touching: true });
+    assert.deepEqual(score(img, analysePile(img)), { found: 11, pairs: 5, wrong: 0 });
+  });
+  test(`hard scene ${seed}: white bedsheet never causes a wrong pair`, () => {
+    const img = samplePile({ seed, background: 'sheet', shadow: seed % 2 === 0 });
+    const res = analysePile(img);
+    const s = score(img, res);
+    assert.equal(s.wrong, 0);
+    assert.ok(s.found >= 9, `found ${s.found}`); // white socks may vanish on a white sheet: a known limit
+    assert.ok(res.floorL > 82, 'light floor is detected so the app can warn');
+  });
+}
