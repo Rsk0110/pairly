@@ -27,12 +27,17 @@ You can fix any mistake: tap two socks to pair them, or tap a paired sock to spl
 
 Pairly is tested on generated sock piles with a known answer (`src/sample.js` draws socks with stripes, dots and two-tone heels on a textured floor, with noise and uneven light). The first version was perfect on a plain, evenly lit floor, so we built harder scenes that real photos produce and measured each one on 5 random piles:
 
-| Scene | First version | Now |
+| Scene (30 random piles each) | First version | Now |
 |---|---|---|
-| Plain wooden floor | 5/5 | 5/5 |
-| Strong shadow across the pile | 2/5 | **5/5** |
-| Two socks touching side by side | 0/5 | **5/5** |
-| White bedsheet (white socks on white) | 0/5 | still misses white socks, **0 wrong pairs**, and warns |
+| Plain wooden floor | all correct | **30/30** |
+| Strong shadow across the pile | missed and mismatched socks | **30/30** |
+| Two socks touching side by side | always merged | **29/30** |
+| Shadow + touching | — | **27/30** |
+| Mixed sizes (long crew + ankle socks) | — | **30/30** |
+| Mixed sizes + touching (hardest) | — | 22/30 |
+| White bedsheet (white socks on white) | white socks invisible | still invisible, but **0 wrong pairs**, and the app warns |
+
+When Pairly gets something wrong it far more often leaves socks unpaired than pairs the wrong ones: 5 wrong pairs across 180 piles and 900 pairs. Anything it misses is fixed with two taps.
 
 What changed:
 
@@ -41,15 +46,16 @@ What changed:
    - by erosion, when there's a neck between the socks
    - by neighbourhood-averaged colour (11 × 11 box means, so stripes and dots don't split a single sock), when the socks differ
    - along its long axis, when two identical socks lie together (they're a pair anyway)
-3. **White on white:** some socks are invisible against the background. Rather than guess, Pairly detects a very light surface and suggests a darker one.
+3. **Long socks cut in half:** lowering the touching-sock trigger made a long crew sock look like two socks. We measured shapes: touching pairs are wide (elongation ≤ 1.53), while single long socks are thin (≥ 2.25). So the split now refuses thin shapes (cut-off 1.9), and an erosion split must leave two sock-sized pieces.
+4. **White on white:** some socks are invisible against the background. Rather than guess, Pairly detects a very light surface and suggests a darker one.
 
 An earlier round of testing fixed light socks being missed on a light floor (the threshold now comes from how much the floor itself varies, not from the darkest socks). It also fixed tapping a badge missing L-shaped socks, whose centre can lie outside the sock.
 
-`npm test` runs 27 checks, including all of the scenes above. In the browser a 900 × 680 photo takes about 0.5 s.
+`npm test` runs 28 checks, including all of the scenes above. In the browser a 900 × 680 photo takes about 0.5 s.
 
 ## Limits
 
-- Socks need to be spread out and not touching, on a fairly plain surface.
+- Spread-out socks on a fairly plain surface work best. Two socks touching side by side are usually split correctly, but a bunched-up heap isn't.
 - Pairs that differ only by a small logo, or socks the same colour as the floor, can confuse it, so check results marked "check this one".
 
 ## Develop

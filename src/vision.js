@@ -321,17 +321,32 @@ export const describe = (blob, lab, bgL = null, refL = null) => {
   let sy = 0;
   const inBlob = new Set(blob.px);
   for (const p of blob.px) {
-    // shadow correction: brighten a sock by as much as the floor around it is darker than average
-    const L = bgL && refL ? Math.min(100, lab.L[p] * (refL / Math.max(5, bgL[p]))) : lab.L[p];
+    // shadow correction in linear light: a shadow multiplies luminance, so divide it back out
+    // using how much darker the floor is here than on average
+    let L = lab.L[p];
+    if (bgL && refL) {
+      const toY = (l) => ((Math.max(0, l) + 16) / 116) ** 3;
+      const k = toY(refL) / Math.max(1e-3, toY(bgL[p]));
+      L = Math.min(100, 116 * Math.cbrt(toY(L) * k) - 16);
+    }
     const a = lab.A[p];
     const b = lab.B[p];
     const chroma = Math.hypot(a, b);
-    const li = Math.min(LIGHT_BINS - 1, Math.floor((L / 100) * LIGHT_BINS));
-    if (chroma < 10) hist[HUE_BINS * LIGHT_BINS + li] += 1; // grey/black/white
+    // soft lightness bins: split each pixel between the two nearest bins, so a sock sitting
+    // on a bin boundary (e.g. near-white) doesn't flip bins with a small change in light
+    const lf = Math.max(0, Math.min(LIGHT_BINS - 1, (L / 100) * LIGHT_BINS - 0.5));
+    const l0 = Math.floor(lf);
+    const l1 = Math.min(LIGHT_BINS - 1, l0 + 1);
+    const wt1 = lf - l0;
+    const add = (base) => {
+      hist[base + l0] += 1 - wt1;
+      hist[base + l1] += wt1;
+    };
+    if (chroma < 10) add(HUE_BINS * LIGHT_BINS); // grey/black/white
     else {
       const hue = (Math.atan2(b, a) + Math.PI) / (2 * Math.PI);
       const hi = Math.min(HUE_BINS - 1, Math.floor(hue * HUE_BINS));
-      hist[hi * LIGHT_BINS + li] += 1;
+      add(hi * LIGHT_BINS);
     }
     const q = p + 1;
     if (inBlob.has(q)) {
@@ -493,7 +508,7 @@ export const splitBlob = (blob, w, h, typicalArea) => {
         if (k >= 0) out[k].push(p);
       }
       const pieces = out
-        .filter((px) => px.length >= typicalArea * 0.3)
+        .filter((px) => px.length >= typicalArea * 0.65) // both pieces must be sock-sized (not a leg and a foot)
         .map((px) => {
           let bx0 = w;
           let by0 = h;
@@ -521,7 +536,7 @@ export const splitBlob = (blob, w, h, typicalArea) => {
  * axis. Only used when the blob is about two socks' worth of area.
  */
 export const splitAlongAxis = (blob, w, h, typicalArea) => {
-  if (blob.area < typicalArea * 1.6 || blob.area > typicalArea * 2.5) return [blob];
+  if (blob.area < typicalArea * 1.35 || blob.area > typicalArea * 2.5) return [blob];
   let sx = 0;
   let sy = 0;
   for (const p of blob.px) {
@@ -541,6 +556,14 @@ export const splitAlongAxis = (blob, w, h, typicalArea) => {
     yy += dy * dy;
     xy += dx * dy;
   }
+  // a single long sock is thin (elongated); two socks side by side are wide. Never cut a thin shape.
+  xx /= n;
+  yy /= n;
+  xy /= n;
+  const tr = xx + yy;
+  const disc = Math.sqrt(Math.max(0, (tr * tr) / 4 - (xx * yy - xy * xy)));
+  const elongation = Math.sqrt((tr / 2 + disc) / Math.max(1e-6, tr / 2 - disc));
+  if (elongation > 1.9) return [blob]; // measured: touching pairs ≤ 1.53, single long socks ≥ 2.25
   // minor-axis direction = eigenvector of the smaller eigenvalue
   const ang = 0.5 * Math.atan2(2 * xy, xx - yy) + Math.PI / 2;
   const nx = Math.cos(ang);
@@ -694,7 +717,7 @@ export const analysePile = (img, opts = {}) => {
   const areas = blobs.map((b) => b.area).sort((a, b) => a - b);
   const typical = areas[areas.length >> 1] || 1;
   blobs = blobs.flatMap((b) => {
-    if (b.area <= typical * 1.6) return [b];
+    if (b.area <= typical * 1.35) return [b];
     const byShape = splitBlob(b, img.width, img.height, typical);
     return byShape.length > 1 ? byShape : splitByColour(b, lab, img.width, img.height, typical);
   });
@@ -712,7 +735,7 @@ export const analysePile = (img, opts = {}) => {
   for (let i = 0; i < bgL.length; i += 11) lights.push(bgL[i]);
   lights.sort((p, q) => p - q);
   const floorBright = lights[Math.floor(lights.length * 0.9)] ?? 0;
-  const merged = blobs.map((b) => b.area > typical * 1.6); // still oversized after splitting
+  const merged = blobs.map((b) => b.area > typical * 1.35); // still oversized after splitting
   const result = pairSocks(descs, opts);
   return { socks: blobs.map((b, i) => ({ bbox: b.bbox, px: b.px, desc: descs[i], touching: merged[i] })), floorL: floorBright, ...result };
 };

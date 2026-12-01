@@ -120,3 +120,13 @@ for (const seed of [3, 8, 15, 27, 61]) {
     assert.ok(res.floorL > 82, 'light floor is detected so the app can warn');
   });
 }
+
+test('a long crew sock is never cut in half (mixed sock sizes)', () => {
+  const mixed = DESIGNS.map((d, i) => (i === 0 ? { ...d, size: 1.45 } : i === 3 ? { ...d, size: 0.7 } : d));
+  for (const seed of [305, 312, 320]) {
+    const img = samplePile({ seed, designs: mixed });
+    const res = analysePile(img);
+    assert.equal(res.socks.length, 11, `seed ${seed}: found ${res.socks.length}`);
+    assert.equal(res.pairs.length, 5);
+  }
+});

@@ -89,9 +89,10 @@ export const samplePile = ({ width = 900, height = 680, seed = 7, designs = DESI
   socks.forEach((di, k) => {
     const d = designs[di];
     const { cx, cy, ang, flip } = place[k];
-    const legLen = 62 * scale;
-    const footLen = 40 * scale;
-    const rad = 15 * scale;
+    const sz = d.size ?? 1; // e.g. ankle socks are smaller than crew socks
+    const legLen = 62 * scale * sz;
+    const footLen = 40 * scale * Math.sqrt(sz);
+    const rad = 15 * scale * Math.sqrt(sz);
     // local frame: leg from (0,-legLen/2) to (0,legLen/2), foot bends 100° at the bottom
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
